@@ -10,7 +10,7 @@ idempotency gate via `EffectStore`. No required external dependencies — pure s
 > The `EffectStore` and `InMemoryEffectStore` are also available from
 > `nodus-lang` scripts via `std:effects`.
 
-> **Status:** v0.1.0 — prepared, not yet published.
+> **Status:** v0.1.0 — published on [PyPI](https://pypi.org/project/nodus-retry/).
 
 ---
 
