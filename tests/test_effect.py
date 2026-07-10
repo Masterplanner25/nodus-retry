@@ -1,5 +1,9 @@
+import threading
+
+import pytest
+
 from nodus_retry import (
-    InMemoryEffectStore, EffectRecord, compute_action_id,
+    EffectStore, InMemoryEffectStore, SqliteEffectStore, EffectRecord, compute_action_id,
 )
 
 
@@ -73,3 +77,116 @@ def test_get_record():
     assert rec is not None
     assert rec.status == "pending"
     assert rec.action_id == "a1"
+
+
+# ---------------------------------------------------------------------------
+# SqliteEffectStore — same contract as InMemoryEffectStore, plus durability.
+# ---------------------------------------------------------------------------
+
+def test_sqlite_satisfies_effect_store_protocol():
+    store = SqliteEffectStore(":memory:")
+    assert isinstance(store, EffectStore)
+
+
+def test_sqlite_resolve_unknown_returns_not_done():
+    store = SqliteEffectStore(":memory:")
+    done, result = store.resolve("nope")
+    assert done is False
+    assert result is None
+
+
+def test_sqlite_pending_then_complete_success():
+    store = SqliteEffectStore(":memory:")
+    store.pending("a1", "hash123")
+    done, _ = store.resolve("a1")
+    assert done is False   # pending, not done
+
+    store.complete("a1", "success", {"nodes": [1, 2]})
+    done, result = store.resolve("a1")
+    assert done is True
+    assert result == {"nodes": [1, 2]}
+
+
+def test_sqlite_failed_not_done():
+    store = SqliteEffectStore(":memory:")
+    store.pending("a1", "hash")
+    store.complete("a1", "failed", None)
+    done, _ = store.resolve("a1")
+    assert done is False   # failed != success
+
+
+def test_sqlite_pending_is_idempotent_after_complete():
+    store = SqliteEffectStore(":memory:")
+    store.pending("a1", "h1")
+    store.complete("a1", "success", {"ok": True})
+    store.pending("a1", "h1")   # must not overwrite the completed row
+    done, result = store.resolve("a1")
+    assert done is True
+    assert result == {"ok": True}
+
+
+def test_sqlite_get_and_len():
+    store = SqliteEffectStore(":memory:")
+    assert len(store) == 0
+    store.pending("a1", "hash")
+    assert len(store) == 1
+    rec = store.get("a1")
+    assert isinstance(rec, EffectRecord)
+    assert rec.action_id == "a1"
+    assert rec.status == "pending"
+    assert rec.input_hash == "hash"
+    assert rec.created_at is not None
+    assert rec.completed_at is None
+    assert store.get("missing") is None
+
+
+def test_sqlite_survives_restart(tmp_path):
+    """The whole point: a completed effect is durable across process restarts."""
+    db = str(tmp_path / "effects.db")
+
+    store = SqliteEffectStore(db)
+    store.pending("a1", "h1")
+    store.complete("a1", "success", {"value": 42})
+    store.close()
+
+    # Simulate a restart: a brand-new store object on the same file.
+    reopened = SqliteEffectStore(db)
+    done, result = reopened.resolve("a1")
+    assert done is True
+    assert result == {"value": 42}
+    reopened.close()
+
+
+def test_sqlite_completed_at_set_on_complete():
+    store = SqliteEffectStore(":memory:")
+    store.pending("a1", "h")
+    store.complete("a1", "success", {"x": 1})
+    rec = store.get("a1")
+    assert rec.completed_at is not None
+
+
+def test_sqlite_rejects_bad_table_name():
+    with pytest.raises(ValueError):
+        SqliteEffectStore(":memory:", table="bad name; DROP TABLE x")
+
+
+def test_sqlite_concurrent_access_is_thread_safe(tmp_path):
+    store = SqliteEffectStore(str(tmp_path / "c.db"))
+
+    def worker(i: int) -> None:
+        aid = f"a{i}"
+        store.pending(aid, "h")
+        store.complete(aid, "success", {"i": i})
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(store) == 20
+    for i in range(20):
+        done, result = store.resolve(f"a{i}")
+        assert done is True
+        assert result == {"i": i}
+    store.close()

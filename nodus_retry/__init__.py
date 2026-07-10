@@ -16,7 +16,8 @@ Error classification:
 
 Idempotency gate:
     EffectStore              — protocol for EXACTLY_ONCE backends
-    InMemoryEffectStore      — thread-safe dict-backed store (for tests)
+    InMemoryEffectStore      — thread-safe dict-backed store (default; for tests)
+    SqliteEffectStore        — durable, restart-safe store (stdlib sqlite3)
     EffectRecord             — one effect record (action_id, status, result)
     compute_action_id()      — SHA-256 hash of (action_type, payload, scope)
 """
@@ -24,6 +25,7 @@ from .effect import (
     EffectRecord,
     EffectStore,
     InMemoryEffectStore,
+    SqliteEffectStore,
     compute_action_id,
 )
 from .errors import is_retryable_error
@@ -57,6 +59,7 @@ __all__ = [
     # Effect store
     "EffectStore",
     "InMemoryEffectStore",
+    "SqliteEffectStore",
     "EffectRecord",
     "compute_action_id",
 ]

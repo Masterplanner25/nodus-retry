@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -149,3 +150,120 @@ class InMemoryEffectStore:
     def __len__(self) -> int:
         with self._lock:
             return len(self._records)
+
+
+class SqliteEffectStore:
+    """Durable, restart-safe :class:`EffectStore` backed by stdlib ``sqlite3``.
+
+    Drop-in replacement for :class:`InMemoryEffectStore` that survives process
+    restarts, so ``@exactly_once`` stays idempotent across crashes::
+
+        from nodus_retry import SqliteEffectStore
+        rt.set_effect_store(SqliteEffectStore("effects.db"))
+
+    Zero third-party dependencies — just the standard library. Effect records are
+    committed on every write (WAL journal), so a completed effect is durable before
+    ``complete()`` returns. Pass ``":memory:"`` for a non-durable in-process store
+    (tests only — an in-memory database lives for the life of this object).
+
+    Thread-safe: a single connection (``check_same_thread=False``) guarded by a
+    lock serialises all access, matching :class:`InMemoryEffectStore`'s model.
+    """
+
+    def __init__(self, path: str, *, table: str = "effect_records") -> None:
+        if not table.isidentifier():
+            raise ValueError(f"table name must be a valid identifier, got {table!r}")
+        self._path = path
+        self._table = table
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {table} ("
+            "action_id TEXT PRIMARY KEY, "
+            "action_type TEXT NOT NULL DEFAULT '', "
+            "input_hash TEXT NOT NULL DEFAULT '', "
+            "status TEXT NOT NULL, "
+            "result_payload TEXT, "
+            "created_at TEXT NOT NULL, "
+            "completed_at TEXT"
+            ")"
+        )
+        self._conn.commit()
+
+    def resolve(self, action_id: str) -> tuple[bool, Optional[dict]]:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT status, result_payload FROM {self._table} WHERE action_id = ?",
+                (action_id,),
+            ).fetchone()
+        if row is not None and row[0] == "success":
+            payload = json.loads(row[1]) if row[1] is not None else None
+            return True, payload if isinstance(payload, dict) else None
+        return False, None
+
+    def pending(self, action_id: str, input_hash: str) -> None:
+        with self._lock:
+            # INSERT OR IGNORE: idempotent — a re-entry never overwrites an existing
+            # (possibly already-completed) row.
+            self._conn.execute(
+                f"INSERT OR IGNORE INTO {self._table} "
+                "(action_id, action_type, input_hash, status, created_at) "
+                "VALUES (?, '', ?, 'pending', ?)",
+                (action_id, input_hash, _now_iso()),
+            )
+            self._conn.commit()
+
+    def complete(self, action_id: str, status: str, result: Optional[dict]) -> None:
+        payload = json.dumps(result) if isinstance(result, dict) else None
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE {self._table} SET status = ?, result_payload = ?, "
+                "completed_at = ? WHERE action_id = ?",
+                (status, payload, _now_iso(), action_id),
+            )
+            self._conn.commit()
+
+    def get(self, action_id: str) -> Optional[EffectRecord]:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT action_id, action_type, input_hash, status, result_payload, "
+                f"created_at, completed_at FROM {self._table} WHERE action_id = ?",
+                (action_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return EffectRecord(
+            action_id=row[0],
+            action_type=row[1],
+            input_hash=row[2],
+            status=row[3],
+            result_payload=json.loads(row[4]) if row[4] is not None else None,
+            created_at=_parse_iso(row[5]),
+            completed_at=_parse_iso(row[6]) if row[6] is not None else None,
+        )
+
+    def __len__(self) -> int:
+        with self._lock:
+            return self._conn.execute(
+                f"SELECT COUNT(*) FROM {self._table}"
+            ).fetchone()[0]
+
+    def close(self) -> None:
+        """Close the underlying connection. Safe to call more than once."""
+        with self._lock:
+            self._conn.close()
+
+    def __enter__(self) -> "SqliteEffectStore":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_iso(value: str) -> datetime:
+    return datetime.fromisoformat(value)
