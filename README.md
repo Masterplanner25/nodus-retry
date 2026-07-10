@@ -32,7 +32,8 @@ pip install nodus-retry
 | `execute_with_retry` | Run a sync callable under a RetryPolicy |
 | `execute_with_retry_async` | Run an async callable under a RetryPolicy |
 | `is_retryable_error` | Classify error strings as retryable or not |
-| `InMemoryEffectStore` | Thread-safe EXACTLY_ONCE idempotency gate |
+| `InMemoryEffectStore` | Thread-safe EXACTLY_ONCE idempotency gate (default; per-process) |
+| `SqliteEffectStore` | Durable, restart-safe idempotency gate (stdlib sqlite3) |
 | `compute_action_id` | SHA-256 hash of (action_type, payload, scope) |
 
 ---
@@ -139,12 +140,29 @@ except Exception:
 `EffectStore` is a `@runtime_checkable` Protocol — any class with `resolve`,
 `pending`, and `complete` methods satisfies it.
 
+### Durable EXACTLY_ONCE across restarts
+
+`InMemoryEffectStore` is the default and is per-process — a crash loses its
+records. For `@exactly_once` that survives process restarts, use the drop-in
+`SqliteEffectStore` (stdlib `sqlite3`, still zero third-party dependencies):
+
+```python
+from nodus_retry import SqliteEffectStore
+
+rt.set_effect_store(SqliteEffectStore("effects.db"))
+```
+
+It commits on every write (WAL journal), so a completed effect is durable before
+`complete()` returns; a fresh process pointed at the same file resolves prior
+effects idempotently. Pass `":memory:"` for a non-durable in-process store. This
+does **not** change the default — durability stays the host's opt-in choice.
+
 ---
 
 ## Design
 
-- **No required dependencies.** Pure stdlib (`hashlib`, `json`, `threading`,
-  `asyncio`, `dataclasses`).
+- **No required dependencies.** Pure stdlib (`hashlib`, `json`, `sqlite3`,
+  `threading`, `asyncio`, `dataclasses`).
 - **`nodus-lang>=4.1.0` requires this package.** `InMemoryEffectStore` is
   wired into the VM as `self.effect_store` and exposed via `std:effects`.
 

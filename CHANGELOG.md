@@ -7,6 +7,18 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`SqliteEffectStore`** — a durable, restart-safe reference `EffectStore` backed
+  by stdlib `sqlite3` (zero third-party dependencies). Drop-in for
+  `InMemoryEffectStore`, so a host can enable crash-safe `@exactly_once` in one line
+  (`rt.set_effect_store(SqliteEffectStore("effects.db"))`) instead of hand-writing
+  the `resolve`/`pending`/`complete` protocol. Commits on every write (WAL), so a
+  completed effect is durable before `complete()` returns; thread-safe via a single
+  guarded connection; `":memory:"` supported for a non-durable in-process store. The
+  default (`InMemoryEffectStore`) is unchanged — durability remains the host's opt-in
+  decision. (nodus-lang #304)
+
 ---
 
 ## [0.1.0] — 2026-05-31
