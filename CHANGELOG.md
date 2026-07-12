@@ -7,6 +7,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+---
+
+## [0.2.0] — 2026-07-12
+
 ### Added
 
 - **`SqliteEffectStore`** — a durable, restart-safe reference `EffectStore` backed
