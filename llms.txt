@@ -1,19 +1,19 @@
 # nodus-retry
 
-> RetryPolicy (6 named policies: aggressive/standard/conservative/fixed/linear/immediate), execute_with_retry sync+async, EffectStore/InMemoryEffectStore, compute_action_id().
+> RetryPolicy (6 named policies: FLOW_NODE_DEFAULT, AGENT_LOW_MEDIUM, AGENT_HIGH_RISK, ASYNC_JOB_DEFAULT, NODUS_SCHEDULED_DEFAULT, NO_RETRY), resolve_retry_policy(), execute_with_retry sync+async, is_retryable_error(), EffectStore/InMemoryEffectStore/SqliteEffectStore, compute_action_id().
 > Part of the [Masterplan Infinite Weave](https://www.the-master-plan.com/) ecosystem.
 > Created by Shawn Knight.
 
-**Notes:** Pure stdlib; required dependency of nodus-lang itself.
+**Notes:** Pure stdlib. nodus-lang uses it through the optional `retry` extra (`nodus-lang[retry]`); nodus-sdk requires it.
 
 ## Status
 
-v0.1.0 — prepared, not yet published. All GitHub repos aligned at github.com/Masterplanner25.
+v0.2.0 — published on PyPI: https://pypi.org/project/nodus-retry/
 
 ## Install
 
 ```
-pip install nodus-retry  # once published
+pip install nodus-retry
 pip install -e . --no-deps  # dev install
 ```
 
