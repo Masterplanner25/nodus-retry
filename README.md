@@ -6,11 +6,13 @@ Named retry policies for each execution type, sync and async execution with
 exponential backoff, non-retryable error classification, and an EXACTLY_ONCE
 idempotency gate via `EffectStore`. No required external dependencies — pure stdlib.
 
-> **Note:** `nodus-retry` is a required dependency of `nodus-lang>=4.1.0`.
-> The `EffectStore` and `InMemoryEffectStore` are also available from
-> `nodus-lang` scripts via `std:effects`.
+> **Note:** `nodus-lang` uses this package through its optional `retry` extra
+> (`pip install "nodus-lang[retry]"`). When it is installed, the Nodus VM's
+> default effect store is this package's `InMemoryEffectStore`, which `.nd`
+> scripts reach through `std:effects`, and `.nd` code can name the policies
+> below in `retry.call`.
 
-> **Status:** v0.1.0 — published on [PyPI](https://pypi.org/project/nodus-retry/).
+> **Status:** v0.2.0 — published on [PyPI](https://pypi.org/project/nodus-retry/).
 
 ---
 
@@ -26,9 +28,9 @@ pip install nodus-retry
 
 | Component | Purpose |
 |---|---|
-| `RetryPolicy` | Immutable retry configuration (max_attempts, backoff, exponential, guarantee) |
+| `RetryPolicy` | Immutable retry configuration (max_attempts, backoff, exponential, immediate fail, guarantee label) |
 | Named policies | `FLOW_NODE_DEFAULT`, `AGENT_LOW_MEDIUM`, `AGENT_HIGH_RISK`, `ASYNC_JOB_DEFAULT`, `NODUS_SCHEDULED_DEFAULT`, `NO_RETRY` |
-| `resolve_retry_policy` | Look up policy by execution_type + risk_level string |
+| `resolve_retry_policy` | Pick a policy by execution type (`flow`/`agent`/`job`/`nodus`) and risk level (keyword-only) |
 | `execute_with_retry` | Run a sync callable under a RetryPolicy |
 | `execute_with_retry_async` | Run an async callable under a RetryPolicy |
 | `is_retryable_error` | Classify error strings as retryable or not |
@@ -46,56 +48,99 @@ from nodus_retry import RetryPolicy
 policy = RetryPolicy(
     max_attempts=3,
     backoff_ms=200,
-    exponential_backoff=True,   # 200ms, 400ms, 800ms
+    exponential_backoff=True,   # waits ~400ms, then ~800ms
     high_risk_immediate_fail=False,
     execution_guarantee="AT_LEAST_ONCE",  # or "EXACTLY_ONCE"
 )
 ```
 
+`max_attempts` counts the first call, so 3 means up to two retries. The wait
+before retry *n* (1-based) is `backoff_ms * 2**n` with `exponential_backoff`, or
+`backoff_ms` without it, plus 0-50 ms of random jitter, capped at 10 seconds.
+With `high_risk_immediate_fail=True`, the first failure is re-raised with no
+retry. `execution_guarantee` is a label for callers: `execute_with_retry` does
+not read it, and does not consult an `EffectStore`.
+
 ### Named policies
 
 ```python
 from nodus_retry import (
-    FLOW_NODE_DEFAULT,       # 3 attempts, 500ms exponential, AT_LEAST_ONCE
+    FLOW_NODE_DEFAULT,       # 3 attempts, 200ms exponential, AT_LEAST_ONCE
     AGENT_LOW_MEDIUM,        # 3 attempts, 200ms exponential, AT_LEAST_ONCE
-    AGENT_HIGH_RISK,         # 1 attempt, high_risk_immediate_fail=True
-    ASYNC_JOB_DEFAULT,       # 5 attempts, 1000ms exponential
+    AGENT_HIGH_RISK,         # 1 attempt, high_risk_immediate_fail=True, EXACTLY_ONCE
+    ASYNC_JOB_DEFAULT,       # 1 attempt (backoff_ms=500, exponential, unused at 1 attempt)
     NODUS_SCHEDULED_DEFAULT, # 3 attempts, 300ms exponential
-    NO_RETRY,                # max_attempts=1
+    NO_RETRY,                # 1 attempt
 )
 ```
 
-### Resolve by name
+### Resolve by execution type
+
+`resolve_retry_policy` is keyword-only. It takes an execution type, not a
+policy name; to use a policy by name, import the constant.
 
 ```python
-from nodus_retry import resolve_retry_policy
+from nodus_retry import (
+    AGENT_HIGH_RISK, AGENT_LOW_MEDIUM, FLOW_NODE_DEFAULT, NO_RETRY,
+    resolve_retry_policy,
+)
 
-policy = resolve_retry_policy("FLOW_NODE_DEFAULT")
-policy = resolve_retry_policy("AGENT_LOW_MEDIUM")
+assert resolve_retry_policy(execution_type="flow") is FLOW_NODE_DEFAULT
+assert resolve_retry_policy(execution_type="agent", risk_level="low") is AGENT_LOW_MEDIUM
+assert resolve_retry_policy(execution_type="agent") is AGENT_HIGH_RISK  # risk defaults to "high"
+assert resolve_retry_policy(execution_type="other") is NO_RETRY          # unknown type
+
+# Per-node / per-job overrides of max_attempts:
+print(resolve_retry_policy(execution_type="flow", node_max_retries=5))
 ```
+
+```
+RetryPolicy(max_attempts=5, backoff_ms=200, exponential_backoff=True, high_risk_immediate_fail=False, execution_guarantee='AT_LEAST_ONCE')
+```
+
+`execution_type="job"` returns `ASYNC_JOB_DEFAULT`, and `"nodus"` returns
+`NODUS_SCHEDULED_DEFAULT` (or a copy with `max_attempts=job_max_retries`).
 
 ---
 
 ## Execution
 
 ```python
-from nodus_retry import execute_with_retry, execute_with_retry_async, FLOW_NODE_DEFAULT
+import asyncio
 
-# Sync
-result = execute_with_retry(
-    lambda: call_external_api(),
-    policy=FLOW_NODE_DEFAULT,
+from nodus_retry import (
+    AGENT_LOW_MEDIUM, FLOW_NODE_DEFAULT, execute_with_retry, execute_with_retry_async,
 )
+
+calls = []
+
+def call_external_api():
+    calls.append(1)
+    if len(calls) < 3:
+        raise ConnectionError("connection reset")
+    return "ok"
+
+# Sync: fails twice, succeeds on the third attempt
+result = execute_with_retry(call_external_api, policy=FLOW_NODE_DEFAULT)
+print(result, len(calls))
 
 # Async
-result = await execute_with_retry_async(
-    my_async_fn,
-    policy=AGENT_LOW_MEDIUM,
-)
+async def my_async_fn():
+    return "done"
+
+print(asyncio.run(execute_with_retry_async(my_async_fn, policy=AGENT_LOW_MEDIUM)))
 ```
 
-Retries on any exception unless `is_retryable_error` classifies the error
-string as non-retryable (e.g. auth errors, validation errors).
+```
+ok 3
+done
+```
+
+`policy` is keyword-only and the operation takes no arguments. Any `Exception`
+is retried unless `is_retryable_error(str(exc))` returns False (pass
+`retryable_error_checker=` to replace it), the policy has
+`high_risk_immediate_fail=True`, or the attempts are used up; the last
+exception is then re-raised.
 
 ---
 
@@ -110,6 +155,11 @@ is_retryable_error("unauthorized")          # False
 is_retryable_error("invalid input")         # False
 ```
 
+It is a case-insensitive substring match. An error containing `permission`,
+`unauthorized`, `forbidden`, `not found`, `404`, `401`, `403`, `invalid` or
+`blocked by policy` is not retryable; anything else, including an empty
+string or `None`, is.
+
 ---
 
 ## EffectStore — EXACTLY_ONCE idempotency
@@ -118,24 +168,42 @@ is_retryable_error("invalid input")         # False
 from nodus_retry import InMemoryEffectStore, compute_action_id
 
 store = InMemoryEffectStore()
+runs = []
 
-# Compute a deterministic action ID
-action_id = compute_action_id("memory.write", {"key": "k", "value": "v"}, scope="run-001")
+def do_the_work():
+    runs.append(1)
+    return {"written": True}
 
-# Check before executing
-already_done, cached = store.resolve(action_id)
-if already_done:
-    return cached   # idempotent return
+def write_once(payload, run_id):
+    # Deterministic action ID; `scope` is keyword-only
+    action_id = compute_action_id("memory.write", payload, scope=run_id)
 
-store.pending(action_id, input_hash="h")
-try:
-    result = do_the_work()
-    store.complete(action_id, "success", result)
-    return result
-except Exception:
-    store.complete(action_id, "failed", None)
-    raise
+    # Check before executing
+    already_done, cached = store.resolve(action_id)
+    if already_done:
+        return cached   # idempotent return
+
+    store.pending(action_id, input_hash="h")
+    try:
+        result = do_the_work()
+        store.complete(action_id, "success", result)
+        return result
+    except Exception:
+        store.complete(action_id, "failed", None)
+        raise
+
+print(write_once({"key": "k", "value": "v"}, "run-001"))
+print(write_once({"key": "k", "value": "v"}, "run-001"), len(runs))
 ```
+
+```
+{'written': True}
+{'written': True} 1
+```
+
+Only a `dict` result is cached: `complete()` stores any other result as
+`None`, so `resolve()` then returns `(True, None)`. Only a `"success"` record
+counts as done; a `"pending"` or `"failed"` one resolves to `(False, None)`.
 
 `EffectStore` is a `@runtime_checkable` Protocol — any class with `resolve`,
 `pending`, and `complete` methods satisfies it.
@@ -147,8 +215,10 @@ records. For `@exactly_once` that survives process restarts, use the drop-in
 `SqliteEffectStore` (stdlib `sqlite3`, still zero third-party dependencies):
 
 ```python
+from nodus import NodusRuntime
 from nodus_retry import SqliteEffectStore
 
+rt = NodusRuntime()
 rt.set_effect_store(SqliteEffectStore("effects.db"))
 ```
 
@@ -163,8 +233,10 @@ does **not** change the default — durability stays the host's opt-in choice.
 
 - **No required dependencies.** Pure stdlib (`hashlib`, `json`, `sqlite3`,
   `threading`, `asyncio`, `dataclasses`).
-- **`nodus-lang>=4.1.0` requires this package.** `InMemoryEffectStore` is
-  wired into the VM as `self.effect_store` and exposed via `std:effects`.
+- **`nodus-lang` uses it through the optional `retry` extra.** When it is
+  installed, the VM's default `effect_store` is this package's
+  `InMemoryEffectStore` (exposed to `.nd` code via `std:effects`); without it
+  the VM uses a built-in fallback.
 
 ---
 

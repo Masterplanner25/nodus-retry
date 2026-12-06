@@ -29,25 +29,33 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Initial release.
 
+(Corrected on 2026-12-05 to match the code that shipped: `policy.py` is
+unchanged since 0.1.0. The original entry gave wrong values for two named
+policies, a wrong signature for `resolve_retry_policy`, and called this a
+required dependency of nodus-lang.)
+
 ### Added
 
 - **`RetryPolicy`** — frozen dataclass. Fields: `max_attempts`, `backoff_ms`,
   `exponential_backoff`, `high_risk_immediate_fail`, `execution_guarantee`
   (`"AT_LEAST_ONCE"` | `"EXACTLY_ONCE"`).
 
-- **Named policies** — `FLOW_NODE_DEFAULT` (3 attempts, 500ms exponential),
+- **Named policies** — `FLOW_NODE_DEFAULT` (3 attempts, 200ms exponential),
   `AGENT_LOW_MEDIUM` (3 attempts, 200ms exponential),
-  `AGENT_HIGH_RISK` (1 attempt, immediate fail),
-  `ASYNC_JOB_DEFAULT` (5 attempts, 1000ms exponential),
+  `AGENT_HIGH_RISK` (1 attempt, immediate fail, `EXACTLY_ONCE`),
+  `ASYNC_JOB_DEFAULT` (1 attempt; 500ms exponential backoff configured),
   `NODUS_SCHEDULED_DEFAULT` (3 attempts, 300ms exponential),
   `NO_RETRY` (max_attempts=1).
 
-- **`resolve_retry_policy(name)`** — looks up a named policy by string.
+- **`resolve_retry_policy(*, execution_type, risk_level=None,
+  node_max_retries=None, job_max_retries=None)`** — picks a policy by
+  execution type (`"flow"`, `"agent"`, `"job"`, `"nodus"`) and agent risk
+  level. Not a lookup by policy name.
 
-- **`execute_with_retry(fn, policy)`** — sync execution with retry loop and
+- **`execute_with_retry(fn, *, policy, retryable_error_checker=is_retryable_error)`** — sync execution with retry loop and
   exponential backoff.
 
-- **`execute_with_retry_async(fn, policy)`** — async variant using
+- **`execute_with_retry_async(fn, *, policy, retryable_error_checker=is_retryable_error)`** — async variant using
   `asyncio.sleep` for backoff.
 
 - **`is_retryable_error(error_str)`** — returns False for known non-retryable
@@ -63,12 +71,13 @@ Initial release.
   `input_hash`, `status` (`"pending"` | `"success"` | `"failed"`),
   `result_payload`, `created_at`, `completed_at`.
 
-- **`compute_action_id(action_type, input_payload, scope)`** — deterministic
+- **`compute_action_id(action_type, input_payload, *, scope)`** — deterministic
   SHA-256 hash of `(action_type, payload, scope)` for idempotency keys.
 
 - **33 tests** across three test files (effect, executor, policy).
 
-- **No required dependencies** — pure stdlib. This package is a required
-  dependency of `nodus-lang>=4.1.0`.
+- **No required dependencies** — pure stdlib. nodus-lang uses this package
+  through its optional `retry` extra.
 
-[0.1.0]: https://github.com/Masterplanner25/nodus-retry/releases/tag/v0.1.0
+[0.2.0]: https://pypi.org/project/nodus-retry/0.2.0/
+[0.1.0]: https://pypi.org/project/nodus-retry/0.1.0/
